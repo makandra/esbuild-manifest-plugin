@@ -177,6 +177,12 @@ function collectEntryNames(
   if (entryPoints === undefined) {
     throw buildError('entryPoints option is required')
   }
+  const inputs = Array.isArray(entryPoints)
+    ? entryPoints.map(entry => (typeof entry === 'string' ? entry : entry.in))
+    : Object.values(entryPoints)
+  if (inputs.some(input => input.includes('*'))) {
+    throw buildError('glob patterns in entryPoints are not supported')
+  }
   if (!Array.isArray(entryPoints)) {
     return Object.keys(entryPoints).map(splitOutPath)
   }

@@ -159,6 +159,22 @@ describe('manifestPlugin', () => {
       expect(readManifest()['bundle.js']).toBe('bundle.js')
     })
 
+    it.each([
+      ['string array', ['shared/*.js']],
+      ['object array', [{ in: 'shared/*.js', out: 'bundle' }]],
+      ['record', { bundle: 'shared/**/*.js' }],
+    ])('throws an error for glob patterns in a %s', async (_shape, entryPoints) => {
+      await expect(
+        esbuild.build({
+          absWorkingDir: join(fixturesDir, 'nested'),
+          entryPoints,
+          outdir,
+          logLevel: 'silent',
+          plugins: [manifestPlugin()],
+        }),
+      ).rejects.toThrow('manifestPlugin: glob patterns in entryPoints are not supported')
+    })
+
     it('throws an error when entryPoints is not set', async () => {
       await expect(
         esbuild.build({
