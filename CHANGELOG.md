@@ -1,7 +1,7 @@
 # esbuild-manifest-plugin Change Log
 
 ## Unreleased changes
-*
+* Support the esbuild [`outExtension`](https://esbuild.github.io/api/#out-extension) option: manifest keys and values use the configured JS/CSS extensions (e.g. `application.mjs`).
 
 ## 2.0.0 (2026-05-11)
 

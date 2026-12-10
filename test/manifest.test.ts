@@ -66,6 +66,38 @@ describe('manifestPlugin', () => {
     expect(manifest['application.js']).toBe('application.js')
   })
 
+  it.each(['ts', 'tsx', 'jsx', 'mjs', 'cjs', 'mts', 'cts'])(
+    'maps a .%s entrypoint to the .js output key',
+    async ext => {
+      await esbuild.build({
+        absWorkingDir: join(fixturesDir, 'entry-extensions'),
+        entryPoints: [`application.${ext}`],
+        entryNames: '[name]-[hash]',
+        bundle: true,
+        outdir,
+        plugins: [manifestPlugin()],
+      })
+
+      const manifest = readManifest()
+      expect(manifest['application.js']).toMatch(/^application-[A-Z0-9]{8,}\.js$/)
+    },
+  )
+
+  it('maps a CSS entrypoint to the .css output key only', async () => {
+    await esbuild.build({
+      absWorkingDir: join(fixturesDir, 'with-css'),
+      entryPoints: ['application.css'],
+      entryNames: '[name]-[hash]',
+      bundle: true,
+      outdir,
+      plugins: [manifestPlugin()],
+    })
+
+    const manifest = readManifest()
+    expect(manifest['application.css']).toMatch(/^application-[A-Z0-9]{8,}\.css$/)
+    expect(manifest).not.toHaveProperty(['application.js'])
+  })
+
   it('maps copied assets to their fingerprinted output', async () => {
     await esbuild.build({
       absWorkingDir: join(fixturesDir, 'with-copy'),
@@ -171,6 +203,40 @@ describe('manifestPlugin', () => {
 
       const manifest = readManifest()
       expect(Object.keys(manifest)).toContain('node_modules/test-lib/icon.svg')
+    })
+  })
+
+  describe('outExtension option', () => {
+    it('uses the mapped JS extension for manifest key and value', async () => {
+      await esbuild.build({
+        absWorkingDir: join(fixturesDir, 'simple'),
+        entryPoints: ['application.js'],
+        entryNames: '[name]-[hash]',
+        outExtension: { '.js': '.mjs' },
+        bundle: true,
+        outdir,
+        plugins: [manifestPlugin()],
+      })
+
+      const manifest = readManifest()
+      expect(manifest['application.mjs']).toMatch(/^application-[A-Z0-9]{8,}\.mjs$/)
+      expect(manifest).not.toHaveProperty('application.js')
+    })
+
+    it('uses the mapped CSS extension for manifest key and value', async () => {
+      await esbuild.build({
+        absWorkingDir: join(fixturesDir, 'with-css'),
+        entryPoints: ['application.js'],
+        entryNames: '[name]-[hash]',
+        outExtension: { '.js': '.mjs', '.css': '.module.css' },
+        bundle: true,
+        outdir,
+        plugins: [manifestPlugin()],
+      })
+
+      const manifest = readManifest()
+      expect(manifest['application.mjs']).toMatch(/^application-[A-Z0-9]{8,}\.mjs$/)
+      expect(manifest['application.module.css']).toMatch(/^application-[A-Z0-9]{8,}\.module\.css$/)
     })
   })
 

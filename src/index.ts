@@ -1,5 +1,5 @@
 import { writeFileSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { extname, join, relative } from 'node:path'
 import type { BuildOptions, Metafile, Plugin } from 'esbuild'
 
 type Outputs = Metafile['outputs']
@@ -29,7 +29,7 @@ export default function manifestPlugin(options: ManifestPluginOptions = {}): Plu
   return {
     name,
     setup(build) {
-      const { entryPoints, outdir, absWorkingDir } = build.initialOptions
+      const { entryPoints, outdir, absWorkingDir, outExtension } = build.initialOptions
 
       if (outdir === undefined) {
         throw buildError('outdir option is required')
@@ -38,7 +38,9 @@ export default function manifestPlugin(options: ManifestPluginOptions = {}): Plu
         throw buildError('absWorkingDir option is required')
       }
 
-      const entryNames = collectEntryNames(entryPoints)
+      const entryOutputNames = collectEntryNames(entryPoints)
+      const jsExt = outExtension?.['.js'] ?? '.js'
+      const cssExt = outExtension?.['.css'] ?? '.css'
 
       const manifestFilePath = join(outdir, filename)
       const relativeOutDir = relative(absWorkingDir, outdir)
@@ -56,19 +58,13 @@ export default function manifestPlugin(options: ManifestPluginOptions = {}): Plu
         const manifest: Manifest = {}
         const paths = Object.keys(outputs).map(outputPath => relative(relativeOutDir, outputPath))
 
-        for (const entrypoint of entryNames) {
-          const name = entrypoint.replace(/\.js$/, '')
-          const escapedName = name.replace(/[-\\^$*+?.()|[\]{}]/g, '\\$&')
-          const hashRegex = '[A-Z0-9]{8,}'
-
-          const jsRegExp = new RegExp(`^${escapedName}(-${hashRegex})?\\.js$`)
-          const cssRegExp = new RegExp(`^${escapedName}(-${hashRegex})?\\.css$`)
-
-          const jsPath = paths.find(path => jsRegExp.test(path))
-          const cssPath = paths.find(path => cssRegExp.test(path))
-
-          manifest[`${name}.js`] = jsPath
-          manifest[`${name}.css`] = cssPath
+        for (const name of entryOutputNames) {
+          // A JS entry point may produce a sibling CSS file (and a CSS entry point no JS file).
+          // Missing outputs end up as `undefined` and are dropped when serializing the manifest.
+          for (const ext of [jsExt, cssExt]) {
+            const regExp = entryOutputRegExp(name, ext)
+            manifest[`${name}${ext}`] = paths.find(path => regExp.test(path))
+          }
         }
 
         return manifest
@@ -114,7 +110,7 @@ function buildError(message: string): Error {
 }
 
 // Normalises the three forms that esbuild accepts for `entryPoints` into a
-// flat list of output names so the rest of the plugin can iterate uniformly.
+// flat list of output names (without extension) so the rest of the plugin can iterate uniformly.
 //
 // Array example:
 //   entryPoints: ['home.ts', 'settings.ts'],
@@ -136,7 +132,24 @@ function collectEntryNames(entryPoints: BuildOptions['entryPoints']): string[] {
     throw buildError('entryPoints option is required')
   }
   if (Array.isArray(entryPoints)) {
-    return entryPoints.map(entry => (typeof entry === 'string' ? entry : entry.out))
+    return entryPoints.map(entry =>
+      typeof entry === 'string' ? withoutExtension(entry) : entry.out,
+    )
   }
   return Object.keys(entryPoints)
+}
+
+function withoutExtension(path: string): string {
+  return path.slice(0, path.length - extname(path).length)
+}
+
+// Builds a RegExp matching the output path esbuild generates for an entry point with the
+// default `entryNames` pattern (`[name]`), optionally followed by a `-[hash]`.
+function entryOutputRegExp(name: string, ext: string): RegExp {
+  const hashRegex = '[A-Z0-9]{8,}'
+  return new RegExp(`^${escapeRegExp(name)}(-${hashRegex})?${escapeRegExp(ext)}$`)
+}
+
+function escapeRegExp(string: string): string {
+  return string.replace(/[-\\^$*+?.()|[\]{}/]/g, '\\$&')
 }
