@@ -206,6 +206,68 @@ describe('manifestPlugin', () => {
     })
   })
 
+  describe('entryNames option', () => {
+    it('handles a static directory prefix in entryNames', async () => {
+      await esbuild.build({
+        absWorkingDir: join(fixturesDir, 'simple'),
+        entryPoints: ['application.js'],
+        entryNames: 'assets/[name]-[hash]',
+        bundle: true,
+        outdir,
+        plugins: [manifestPlugin()],
+      })
+
+      const manifest = readManifest()
+      expect(manifest['application.js']).toMatch(/^assets\/application-[A-Z0-9]{8,}\.js$/)
+    })
+
+    it('handles [dir] token in entryNames', async () => {
+      await esbuild.build({
+        absWorkingDir: fixturesDir,
+        entryPoints: ['simple/application.js'],
+        outbase: fixturesDir,
+        entryNames: '[dir]/[name]-[hash]',
+        bundle: true,
+        outdir,
+        plugins: [manifestPlugin()],
+      })
+
+      const manifest = readManifest()
+      expect(manifest['simple/application.js']).toMatch(/^simple\/application-[A-Z0-9]{8,}\.js$/)
+    })
+
+    it('resolves [ext] to the effective JS/CSS out extension', async () => {
+      await esbuild.build({
+        absWorkingDir: join(fixturesDir, 'with-css'),
+        entryPoints: ['application.js'],
+        entryNames: 'entries/[ext]/[name]',
+        bundle: true,
+        outdir,
+        plugins: [manifestPlugin()],
+      })
+
+      const manifest = readManifest()
+      expect(manifest['application.js']).toBe('entries/js/application.js')
+      expect(manifest['application.css']).toBe('entries/css/application.css')
+    })
+
+    it('defaults outbase like esbuild does when [dir] is used without an explicit outbase', async () => {
+      // esbuild computes a default outbase (lowest common ancestor of entry points) when none
+      // is given. Here that's the entry's own directory, so [dir] resolves to "".
+      await esbuild.build({
+        absWorkingDir: fixturesDir,
+        entryPoints: ['simple/application.js'],
+        entryNames: '[dir]/[name]-[hash]',
+        bundle: true,
+        outdir,
+        plugins: [manifestPlugin()],
+      })
+
+      const manifest = readManifest()
+      expect(manifest['application.js']).toMatch(/^application-[A-Z0-9]{8,}\.js$/)
+    })
+  })
+
   describe('outbase option', () => {
     it('strips the outbase prefix from manifest keys', async () => {
       await esbuild.build({
@@ -256,6 +318,17 @@ describe('manifestPlugin', () => {
           const manifest = readManifest()
           expect(manifest['a/application.js']).toMatch(/^a\/application-[A-Z0-9]{8,}\.js$/)
           expect(manifest['b/other.js']).toMatch(/^b\/other-[A-Z0-9]{8,}\.js$/)
+        })
+
+        it('handles multiple entry points in different directories when entryNames has no [dir] token', async () => {
+          await buildNested({
+            entryPoints: ['shared/a/application.js', 'shared/b/other.js'],
+            entryNames: '[name]-[hash]',
+          })
+
+          const manifest = readManifest()
+          expect(manifest['a/application.js']).toMatch(/^application-[A-Z0-9]{8,}\.js$/)
+          expect(manifest['b/other.js']).toMatch(/^other-[A-Z0-9]{8,}\.js$/)
         })
 
         it('keeps the directory of an explicit out path for [dir]', async () => {

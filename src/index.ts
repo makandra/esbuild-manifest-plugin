@@ -29,7 +29,8 @@ export default function manifestPlugin(options: ManifestPluginOptions = {}): Plu
   return {
     name,
     setup(build) {
-      const { entryPoints, outdir, absWorkingDir, outExtension, outbase } = build.initialOptions
+      const { entryPoints, outdir, absWorkingDir, outExtension, outbase, entryNames } =
+        build.initialOptions
 
       if (outdir === undefined) {
         throw buildError('outdir option is required')
@@ -64,7 +65,7 @@ export default function manifestPlugin(options: ManifestPluginOptions = {}): Plu
           // A JS entry point may produce a sibling CSS file (and a CSS entry point no JS file).
           // Missing outputs end up as `undefined` and are dropped when serializing the manifest.
           for (const ext of [jsExt, cssExt]) {
-            const regExp = entryOutputRegExp(entry, ext)
+            const regExp = entryOutputRegExp(entryNames, entry, ext)
             manifest[`${key}${ext}`] = paths.find(path => regExp.test(path))
           }
         }
@@ -199,11 +200,27 @@ function lowestCommonAncestorDirectory(dirs: string[]): string {
   return first.slice(0, length).join(sep) || sep
 }
 
-// Builds a RegExp matching the output path esbuild generates for an entry point with the
-// default `entryNames` pattern (`[dir]/[name]`), optionally followed by a `-[hash]`.
-function entryOutputRegExp({ dir, name }: EntryName, ext: string): RegExp {
+// Builds a RegExp matching the output path esbuild generates for an entry point by
+// substituting the placeholders of the `entryNames` pattern (default: `[dir]/[name]`).
+// See https://esbuild.github.io/api/#entry-names
+function entryOutputRegExp(
+  entryNames: string | undefined,
+  { dir, name }: EntryName,
+  ext: string,
+): RegExp {
+  const path = (entryNames ?? '[dir]/[name]')
+    .split('[dir]')
+    .join(dir)
+    .split('[name]')
+    .join(name)
+    .split('[ext]')
+    .join(ext.replace(/^\./, ''))
+  // esbuild drops empty segments, e.g. `[dir]/[name]` with an empty `[dir]` becomes `[name]`.
+  const normalizedPath = posix.normalize(path).replace(/^(\.?\/)+/, '')
   const hashRegex = '[A-Z0-9]{8,}'
-  return new RegExp(`^${escapeRegExp(posix.join(dir, name))}(-${hashRegex})?${escapeRegExp(ext)}$`)
+  const pattern = normalizedPath.split('[hash]').map(escapeRegExp).join(hashRegex)
+
+  return new RegExp(`^${pattern}${escapeRegExp(ext)}$`)
 }
 
 function escapeRegExp(string: string): string {
