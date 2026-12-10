@@ -461,17 +461,74 @@ describe('manifestPlugin', () => {
     })
   })
 
-  it('throws when outdir is not set', async () => {
+  describe('outfile option', () => {
+    it('supports outfile as an alternative to outdir', async () => {
+      await esbuild.build({
+        absWorkingDir: join(fixturesDir, 'simple'),
+        entryPoints: ['application.js'],
+        bundle: true,
+        outfile: join(outdir, 'out.js'),
+        plugins: [manifestPlugin()],
+      })
+
+      const manifest = readManifest()
+      expect(manifest['application.js']).toBe('out.js')
+    })
+
+    it('keeps the extension of the outfile', async () => {
+      await esbuild.build({
+        absWorkingDir: join(fixturesDir, 'with-css'),
+        entryPoints: ['application.js'],
+        bundle: true,
+        outfile: join(outdir, 'out.min.mjs'),
+        plugins: [manifestPlugin()],
+      })
+
+      const manifest = readManifest()
+      expect(manifest['application.js']).toBe('out.min.mjs')
+      expect(manifest['application.css']).toBe('out.min.css')
+    })
+
+    it('maps a CSS entrypoint to the outfile under the .css key only', async () => {
+      await esbuild.build({
+        absWorkingDir: join(fixturesDir, 'with-css'),
+        entryPoints: ['application.css'],
+        bundle: true,
+        outfile: join(outdir, 'out.css'),
+        plugins: [manifestPlugin()],
+      })
+
+      const manifest = readManifest()
+      expect(manifest['application.css']).toBe('out.css')
+      expect(manifest).not.toHaveProperty(['application.js'])
+    })
+
+    it('ignores the JS outExtension but applies the CSS outExtension', async () => {
+      await esbuild.build({
+        absWorkingDir: join(fixturesDir, 'with-css'),
+        entryPoints: ['application.js'],
+        outExtension: { '.js': '.mjs', '.css': '.module.css' },
+        bundle: true,
+        outfile: join(outdir, 'out.js'),
+        plugins: [manifestPlugin()],
+      })
+
+      const manifest = readManifest()
+      expect(manifest['application.mjs']).toBe('out.js')
+      expect(manifest['application.module.css']).toBe('out.module.css')
+    })
+  })
+
+  it('throws when neither outdir nor outfile is set', async () => {
     await expect(
       esbuild.build({
         absWorkingDir: join(fixturesDir, 'simple'),
         entryPoints: ['application.js'],
         bundle: true,
-        outfile: join(outdir, 'out.js'),
         logLevel: 'silent',
         plugins: [manifestPlugin()],
       }),
-    ).rejects.toThrow('manifestPlugin: outdir option is required')
+    ).rejects.toThrow('manifestPlugin: outdir or outfile option is required')
   })
 
   it('throws when absWorkingDir is not set', async () => {

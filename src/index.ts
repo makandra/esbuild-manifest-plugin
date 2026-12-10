@@ -29,22 +29,25 @@ export default function manifestPlugin(options: ManifestPluginOptions = {}): Plu
   return {
     name,
     setup(build) {
-      const { entryPoints, outdir, absWorkingDir, outExtension, outbase, entryNames } =
+      const { entryPoints, outdir, outfile, absWorkingDir, outExtension, outbase, entryNames } =
         build.initialOptions
 
-      if (outdir === undefined) {
-        throw buildError('outdir option is required')
+      if (outdir === undefined && outfile === undefined) {
+        throw buildError('outdir or outfile option is required')
       }
       if (absWorkingDir === undefined) {
         throw buildError('absWorkingDir option is required')
       }
 
+      const effectiveOutdir =
+        outdir !== undefined ? outdir : resolve(absWorkingDir, dirname(outfile as string))
+
       const entryOutputNames = collectEntryNames(entryPoints, outbase, absWorkingDir)
       const jsExt = outExtension?.['.js'] ?? '.js'
       const cssExt = outExtension?.['.css'] ?? '.css'
 
-      const manifestFilePath = join(outdir, filename)
-      const relativeOutDir = relative(absWorkingDir, outdir)
+      const manifestFilePath = join(effectiveOutdir, filename)
+      const relativeOutDir = relative(absWorkingDir, effectiveOutdir)
 
       build.initialOptions.metafile = true
 
@@ -53,6 +56,27 @@ export default function manifestPlugin(options: ManifestPluginOptions = {}): Plu
           ...getEntryPointsManifest(outputs),
           ...getAssetsManifest(outputs),
         }
+      }
+
+      // With outfile, esbuild ignores entryNames and the JS outExtension: the entry point is
+      // written to the outfile itself, and a JS entry point's CSS goes to the sibling `cssBundle`.
+      function outfileOutputPath(
+        outputs: Outputs,
+        outfile: string,
+        ext: string,
+      ): string | undefined {
+        const file = basename(outfile)
+        const output = Object.entries(outputs).find(
+          ([outputPath]) => relative(relativeOutDir, outputPath) === file,
+        )?.[1]
+        if (output === undefined) return undefined
+
+        const isCssEntry = output.entryPoint !== undefined && extname(output.entryPoint) === '.css'
+        if (ext === jsExt) return isCssEntry ? undefined : file
+        if (isCssEntry) return file
+        return output.cssBundle === undefined
+          ? undefined
+          : relative(relativeOutDir, output.cssBundle)
       }
 
       function getEntryPointsManifest(outputs: Outputs): Manifest {
@@ -65,8 +89,12 @@ export default function manifestPlugin(options: ManifestPluginOptions = {}): Plu
           // A JS entry point may produce a sibling CSS file (and a CSS entry point no JS file).
           // Missing outputs end up as `undefined` and are dropped when serializing the manifest.
           for (const ext of [jsExt, cssExt]) {
-            const regExp = entryOutputRegExp(entryNames, entry, ext)
-            manifest[`${key}${ext}`] = paths.find(path => regExp.test(path))
+            if (outfile) {
+              manifest[`${key}${ext}`] = outfileOutputPath(outputs, outfile, ext)
+            } else {
+              const regExp = entryOutputRegExp(entryNames, entry, ext)
+              manifest[`${key}${ext}`] = paths.find(path => regExp.test(path))
+            }
           }
         }
 
