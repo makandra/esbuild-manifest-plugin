@@ -1,5 +1,5 @@
 import { writeFileSync } from 'node:fs'
-import { extname, join, relative } from 'node:path'
+import { basename, dirname, extname, join, posix, relative, resolve, sep } from 'node:path'
 import type { BuildOptions, Metafile, Plugin } from 'esbuild'
 
 type Outputs = Metafile['outputs']
@@ -29,7 +29,7 @@ export default function manifestPlugin(options: ManifestPluginOptions = {}): Plu
   return {
     name,
     setup(build) {
-      const { entryPoints, outdir, absWorkingDir, outExtension } = build.initialOptions
+      const { entryPoints, outdir, absWorkingDir, outExtension, outbase } = build.initialOptions
 
       if (outdir === undefined) {
         throw buildError('outdir option is required')
@@ -38,7 +38,7 @@ export default function manifestPlugin(options: ManifestPluginOptions = {}): Plu
         throw buildError('absWorkingDir option is required')
       }
 
-      const entryOutputNames = collectEntryNames(entryPoints)
+      const entryOutputNames = collectEntryNames(entryPoints, outbase, absWorkingDir)
       const jsExt = outExtension?.['.js'] ?? '.js'
       const cssExt = outExtension?.['.css'] ?? '.css'
 
@@ -58,12 +58,14 @@ export default function manifestPlugin(options: ManifestPluginOptions = {}): Plu
         const manifest: Manifest = {}
         const paths = Object.keys(outputs).map(outputPath => relative(relativeOutDir, outputPath))
 
-        for (const name of entryOutputNames) {
+        for (const entry of entryOutputNames) {
+          const key = posix.join(entry.dir, entry.name)
+
           // A JS entry point may produce a sibling CSS file (and a CSS entry point no JS file).
           // Missing outputs end up as `undefined` and are dropped when serializing the manifest.
           for (const ext of [jsExt, cssExt]) {
-            const regExp = entryOutputRegExp(name, ext)
-            manifest[`${name}${ext}`] = paths.find(path => regExp.test(path))
+            const regExp = entryOutputRegExp(entry, ext)
+            manifest[`${key}${ext}`] = paths.find(path => regExp.test(path))
           }
         }
 
@@ -109,8 +111,15 @@ function buildError(message: string): Error {
   return new Error(`${name}: ${message}`)
 }
 
+interface EntryName {
+  /** Output directory relative to outbase, as used for esbuild's `[dir]` placeholder. */
+  dir: string
+  /** Output file stem, as used for esbuild's `[name]` placeholder. */
+  name: string
+}
+
 // Normalises the three forms that esbuild accepts for `entryPoints` into a
-// flat list of output names (without extension) so the rest of the plugin can iterate uniformly.
+// flat list of `[dir]`/`[name]` pairs so the rest of the plugin can iterate uniformly.
 //
 // Array example:
 //   entryPoints: ['home.ts', 'settings.ts'],
@@ -126,30 +135,81 @@ function buildError(message: string): Error {
 //
 // See https://esbuild.github.io/api/#entry-points
 // (and https://github.com/evanw/esbuild/blob/6a794dff68e6a43539f6da671e3080efdf11ca70/lib/shared/common.ts#L362 for the last undocumented variant)
-
-function collectEntryNames(entryPoints: BuildOptions['entryPoints']): string[] {
+//
+// For string entries, esbuild derives `[dir]` from the entry path relative to `outbase`.
+// When `outbase` is not set, it defaults to the lowest common ancestor directory of all
+// string entry points (entries with an explicit `out` are not taken into account).
+// See https://esbuild.github.io/api/#outbase
+function collectEntryNames(
+  entryPoints: BuildOptions['entryPoints'],
+  outbase: string | undefined,
+  absWorkingDir: string,
+): EntryName[] {
   if (entryPoints === undefined) {
     throw buildError('entryPoints option is required')
   }
-  if (Array.isArray(entryPoints)) {
-    return entryPoints.map(entry =>
-      typeof entry === 'string' ? withoutExtension(entry) : entry.out,
-    )
+  if (!Array.isArray(entryPoints)) {
+    return Object.keys(entryPoints).map(splitOutPath)
   }
-  return Object.keys(entryPoints)
+
+  const absEntries = entryPoints.flatMap(entry =>
+    typeof entry === 'string' ? [resolve(absWorkingDir, entry)] : [],
+  )
+  const absOutbase =
+    outbase !== undefined
+      ? resolve(absWorkingDir, outbase)
+      : lowestCommonAncestorDirectory(absEntries.map(entry => dirname(entry)))
+
+  return entryPoints.map(entry => {
+    if (typeof entry !== 'string') return splitOutPath(entry.out)
+
+    const relativeEntry = relative(absOutbase, resolve(absWorkingDir, entry))
+    return {
+      // esbuild writes entries outside of outbase into `_.._` directories instead of `..`.
+      dir: toPosixPath(dirname(relativeEntry))
+        .split('/')
+        .map(segment => (segment === '..' ? '_.._' : segment))
+        .join('/'),
+      name: basename(relativeEntry, extname(relativeEntry)),
+    }
+  })
 }
 
-function withoutExtension(path: string): string {
-  return path.slice(0, path.length - extname(path).length)
+// An explicit `out` path is split into `[dir]` and `[name]` as-is (no extension is stripped).
+function splitOutPath(out: string): EntryName {
+  const posixOut = toPosixPath(out)
+  return { dir: posix.dirname(posixOut), name: posix.basename(posixOut) }
+}
+
+function lowestCommonAncestorDirectory(dirs: string[]): string {
+  const [first, ...rest] = dirs.map(dir => dir.split(sep))
+  if (first === undefined) return ''
+
+  let length = first.length
+  for (const segments of rest) {
+    length = Math.min(length, segments.length)
+    for (let i = 0; i < length; i++) {
+      if (segments[i] !== first[i]) {
+        length = i
+        break
+      }
+    }
+  }
+
+  return first.slice(0, length).join(sep) || sep
 }
 
 // Builds a RegExp matching the output path esbuild generates for an entry point with the
-// default `entryNames` pattern (`[name]`), optionally followed by a `-[hash]`.
-function entryOutputRegExp(name: string, ext: string): RegExp {
+// default `entryNames` pattern (`[dir]/[name]`), optionally followed by a `-[hash]`.
+function entryOutputRegExp({ dir, name }: EntryName, ext: string): RegExp {
   const hashRegex = '[A-Z0-9]{8,}'
-  return new RegExp(`^${escapeRegExp(name)}(-${hashRegex})?${escapeRegExp(ext)}$`)
+  return new RegExp(`^${escapeRegExp(posix.join(dir, name))}(-${hashRegex})?${escapeRegExp(ext)}$`)
 }
 
 function escapeRegExp(string: string): string {
   return string.replace(/[-\\^$*+?.()|[\]{}/]/g, '\\$&')
+}
+
+function toPosixPath(path: string): string {
+  return path.split(sep).join(posix.sep)
 }

@@ -206,6 +206,154 @@ describe('manifestPlugin', () => {
     })
   })
 
+  describe('outbase option', () => {
+    it('strips the outbase prefix from manifest keys', async () => {
+      await esbuild.build({
+        absWorkingDir: fixturesDir,
+        entryPoints: ['simple/application.js'],
+        outbase: join(fixturesDir, 'simple'),
+        entryNames: '[name]-[hash]',
+        bundle: true,
+        outdir,
+        plugins: [manifestPlugin()],
+      })
+
+      const manifest = readManifest()
+      expect(manifest['application.js']).toMatch(/^application-[A-Z0-9]{8,}\.js$/)
+    })
+
+    describe('with entry points in subdirectories', () => {
+      function buildNested(options: esbuild.BuildOptions) {
+        return esbuild.build({
+          absWorkingDir: join(fixturesDir, 'nested'),
+          entryNames: '[dir]/[name]-[hash]',
+          bundle: true,
+          outdir,
+          plugins: [manifestPlugin()],
+          ...options,
+        })
+      }
+
+      describe('without explicit outbase (defaults to the lowest common ancestor directory)', () => {
+        it('handles a single entry point in a directory', async () => {
+          await buildNested({ entryPoints: ['path/application.js'] })
+
+          const manifest = readManifest()
+          expect(manifest['application.js']).toMatch(/^application-[A-Z0-9]{8,}\.js$/)
+        })
+
+        it('handles multiple entry points in the same directory', async () => {
+          await buildNested({ entryPoints: ['shared/application.js', 'shared/other.js'] })
+
+          const manifest = readManifest()
+          expect(manifest['application.js']).toMatch(/^application-[A-Z0-9]{8,}\.js$/)
+          expect(manifest['other.js']).toMatch(/^other-[A-Z0-9]{8,}\.js$/)
+        })
+
+        it('handles multiple entry points in different directories', async () => {
+          await buildNested({ entryPoints: ['shared/a/application.js', 'shared/b/other.js'] })
+
+          const manifest = readManifest()
+          expect(manifest['a/application.js']).toMatch(/^a\/application-[A-Z0-9]{8,}\.js$/)
+          expect(manifest['b/other.js']).toMatch(/^b\/other-[A-Z0-9]{8,}\.js$/)
+        })
+
+        it('keeps the directory of an explicit out path for [dir]', async () => {
+          await buildNested({
+            entryPoints: [
+              { in: 'shared/a/application.js', out: 'sub/bundle' },
+              'shared/b/other.js',
+            ],
+          })
+
+          const manifest = readManifest()
+          expect(manifest['sub/bundle.js']).toMatch(/^sub\/bundle-[A-Z0-9]{8,}\.js$/)
+          expect(manifest['other.js']).toMatch(/^other-[A-Z0-9]{8,}\.js$/)
+        })
+
+        it('ignores entry points with an explicit out path when computing the common ancestor', async () => {
+          await buildNested({
+            entryPoints: [{ in: 'shared/a/application.js', out: 'bundle' }, 'shared/b/other.js'],
+          })
+
+          const manifest = readManifest()
+          expect(manifest['bundle.js']).toMatch(/^bundle-[A-Z0-9]{8,}\.js$/)
+          expect(manifest['other.js']).toMatch(/^other-[A-Z0-9]{8,}\.js$/)
+        })
+      })
+
+      describe('with explicit outbase', () => {
+        it('handles a single entry point in a directory', async () => {
+          await buildNested({ entryPoints: ['path/application.js'], outbase: '.' })
+
+          const manifest = readManifest()
+          expect(manifest['path/application.js']).toMatch(/^path\/application-[A-Z0-9]{8,}\.js$/)
+        })
+
+        it('handles multiple entry points in the same directory', async () => {
+          await buildNested({
+            entryPoints: ['shared/application.js', 'shared/other.js'],
+            outbase: '.',
+          })
+
+          const manifest = readManifest()
+          expect(manifest['shared/application.js']).toMatch(
+            /^shared\/application-[A-Z0-9]{8,}\.js$/,
+          )
+          expect(manifest['shared/other.js']).toMatch(/^shared\/other-[A-Z0-9]{8,}\.js$/)
+        })
+
+        it('handles multiple entry points in different directories', async () => {
+          await buildNested({
+            entryPoints: ['shared/a/application.js', 'shared/b/other.js'],
+            outbase: '.',
+          })
+
+          const manifest = readManifest()
+          expect(manifest['shared/a/application.js']).toMatch(
+            /^shared\/a\/application-[A-Z0-9]{8,}\.js$/,
+          )
+          expect(manifest['shared/b/other.js']).toMatch(/^shared\/b\/other-[A-Z0-9]{8,}\.js$/)
+        })
+
+        it('handles an outbase between the working directory and the entry points', async () => {
+          await buildNested({
+            entryPoints: ['shared/a/application.js', 'shared/b/other.js'],
+            outbase: 'shared',
+          })
+
+          const manifest = readManifest()
+          expect(manifest['a/application.js']).toMatch(/^a\/application-[A-Z0-9]{8,}\.js$/)
+          expect(manifest['b/other.js']).toMatch(/^b\/other-[A-Z0-9]{8,}\.js$/)
+        })
+
+        it('handles an absolute outbase', async () => {
+          await buildNested({
+            entryPoints: ['shared/a/application.js', 'shared/b/other.js'],
+            outbase: join(fixturesDir, 'nested', 'shared'),
+          })
+
+          const manifest = readManifest()
+          expect(manifest['a/application.js']).toMatch(/^a\/application-[A-Z0-9]{8,}\.js$/)
+          expect(manifest['b/other.js']).toMatch(/^b\/other-[A-Z0-9]{8,}\.js$/)
+        })
+
+        it('handles entry points outside of outbase', async () => {
+          await buildNested({
+            entryPoints: ['shared/a/application.js', 'path/application.js'],
+            outbase: 'shared',
+          })
+
+          const manifest = readManifest()
+          expect(manifest['a/application.js']).toMatch(/^a\/application-[A-Z0-9]{8,}\.js$/)
+          expect(manifest['_.._/path/application.js']).toMatch(
+            /^_\.\._\/path\/application-[A-Z0-9]{8,}\.js$/,
+          )
+        })
+      })
+    })
+  })
+
   describe('outExtension option', () => {
     it('uses the mapped JS extension for manifest key and value', async () => {
       await esbuild.build({
